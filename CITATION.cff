@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+title: "MCP Guard — AI Agent Tool Auditor"
+message: "If you use this software, please cite it as below."
+type: software
+authors:
+  - family-names: Majeed
+    given-names: Nouman
+    affiliation: Tahmeer Tech
+    orcid: https://orcid.org/0000-0000-0000-0000
+repository-code: https://github.com/Capt-Nouman/mcp-guard
+license: MIT
+version: 0.1.0
+date-released: 2026-12-03
+keywords:
+  - mcp
+  - ai-agent-security
+  - prompt-injection
+  - tool-poisoning
+  - authorized-testing

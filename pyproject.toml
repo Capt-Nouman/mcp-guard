@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mcp-guard"
+version = "0.1.0"
+description = "MCP Guard — AI Agent Tool Auditor, authorized testing only"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "Nouman Majeed"}]
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+mcp-guard = "mcp_guard.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["mcp_guard*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

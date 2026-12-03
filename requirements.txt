@@ -1,0 +1,3 @@
+# MCP Guard — core needs only the Python standard library.
+# Demo lab + tests only:
+pytest>=8
