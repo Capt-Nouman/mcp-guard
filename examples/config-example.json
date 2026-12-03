@@ -1,0 +1,6 @@
+{
+  "target": "https://mcp.example.com",
+  "authorized": true,
+  "scope_file": "scope.txt",
+  "output": "report"
+}
