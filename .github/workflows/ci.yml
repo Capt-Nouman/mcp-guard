@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: pip install pytest
+      - name: Run tests
+        run: python -m pytest tests/ -q
+      - name: Run demo lab scan (smoke test)
+        run: |
+          python lab/app.py &
+          LAB_PID=$!
+          trap 'kill $LAB_PID' EXIT
+          sleep 1
+          python -m mcp_guard --target http://127.0.0.1:8001 \
+            --i-own-this-lab --dry-run
