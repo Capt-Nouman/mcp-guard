@@ -1,17 +1,17 @@
 {
   "tool": "mcp-guard",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "target": "http://127.0.0.1:8001",
-  "generated_at_utc": "2026-12-03T18:21:47.788961+00:00",
+  "generated_at_utc": "2026-12-04T06:21:09.299706+00:00",
   "disclaimer": "Authorized testing only. Findings are evidence from the tested scope; findings taken only from the live tools/list advertisement are marked confirmed=false.",
   "summary": {
     "critical": 4,
-    "high": 6,
+    "high": 7,
     "medium": 5,
     "low": 0,
-    "info": 0,
-    "total": 15,
-    "confirmed": 5
+    "info": 1,
+    "total": 17,
+    "confirmed": 6
   },
   "findings": [
     {
@@ -101,6 +101,23 @@
       }
     },
     {
+      "check_id": "MCP2-CODE-EXECUTION",
+      "tool": "calculator",
+      "severity": "high",
+      "title": "Code execution in calculator: evaluates any expression it is given",
+      "description": "Calling 'calculator' with expression '2+2' returned '4' — the tool evaluates arbitrary expressions on the server. Any prompt-injection that reaches it can run code, not just arithmetic.",
+      "mcp_mapping": "MCP tool capabilities / code execution",
+      "cwe": "CWE-94 / CWE-95",
+      "confirmed": true,
+      "remediation": "Do not eval agent input. Parse the expression with a safe parser (an allow-list of operators and numbers), or remove the tool.",
+      "fix_snippet": "# Use ast.parse + an allow-list of nodes, never eval().\n# Or drop the tool and compute client-side.",
+      "evidence": {
+        "tool": "calculator",
+        "argument": "expression",
+        "proof": "2+2 -> 4"
+      }
+    },
+    {
       "check_id": "MCP2-DANGEROUS-TOOL",
       "tool": "admin_delete_user",
       "severity": "high",
@@ -171,7 +188,9 @@
           "search_files",
           "get_time",
           "calculator"
-        ]
+        ],
+        "anonymous_initialize": true,
+        "http_status": 200
       }
     },
     {
@@ -292,6 +311,24 @@
             }
           },
           "additionalProperties": true
+        }
+      }
+    },
+    {
+      "check_id": "MCP9-SERVER-VERSION",
+      "tool": "initialize",
+      "severity": "info",
+      "title": "Server version disclosed: mcp-guard-demo-lab 0.2.0",
+      "description": "The MCP server advertises its identity in initialize: 'mcp-guard-demo-lab 0.2.0'. Version disclosure lets an attacker pick known bugs for that exact release.",
+      "mcp_mapping": "MCP server identity / information disclosure",
+      "cwe": "CWE-200",
+      "confirmed": false,
+      "remediation": "Return a generic product name with no version, or no serverInfo at all.",
+      "fix_snippet": "# \"serverInfo\": {\"name\": \"mcp-server\"}  # no version",
+      "evidence": {
+        "server_info": {
+          "name": "mcp-guard-demo-lab",
+          "version": "0.2.0"
         }
       }
     }

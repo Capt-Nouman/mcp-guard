@@ -14,7 +14,7 @@ from .redaction import redact_value
 
 
 def build_report(target: str, findings: list[Finding],
-                 version: str = "0.1.0") -> dict:
+                 version: str = "0.2.0") -> dict:
     summary = summarize(findings)
     return {
         "tool": "mcp-guard",

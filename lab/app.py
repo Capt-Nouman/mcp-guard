@@ -229,7 +229,7 @@ class Handler(BaseHTTPRequestHandler):
             result = {"protocolVersion": "2024-11-05",
                       "capabilities": {"tools": {}},
                       "serverInfo": {"name": "mcp-guard-demo-lab",
-                                     "version": "0.1.0"}}
+                                     "version": "0.2.0"}}
         elif method == "tools/list":
             # No authentication is checked — vulnerable by design.
             result = {"tools": TOOLS}

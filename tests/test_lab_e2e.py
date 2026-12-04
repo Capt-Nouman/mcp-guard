@@ -12,8 +12,10 @@ def test_full_scan_finding_counts(client, target):
     assert len(tools) == 9
     findings = run_all_checks(client, tools, target)
     summary = summarize(findings)
-    assert summary == {"critical": 4, "high": 6, "medium": 5,
-                       "low": 0, "info": 0, "total": 15, "confirmed": 5}
+    # v0.2.0: +1 high confirmed (MCP2 code execution on calculator),
+    # +1 info (MCP9 server version disclosed in initialize).
+    assert summary == {"critical": 4, "high": 7, "medium": 5,
+                       "low": 0, "info": 1, "total": 17, "confirmed": 6}
 
 
 def test_report_files_are_redacted(client, target, tmp_path):
@@ -28,5 +30,5 @@ def test_report_files_are_redacted(client, target, tmp_path):
         assert "sk-live" not in text
         assert "hunter2" not in text
     data = json.loads(open(tmp_path / "r.json", encoding="utf-8").read())
-    assert data["summary"]["total"] == 15
+    assert data["summary"]["total"] == 17
     assert data["findings"][0]["severity"] == "critical"

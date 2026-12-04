@@ -37,6 +37,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Target is my own localhost lab (127.0.0.1 only)")
     p.add_argument("--dry-run", action="store_true",
                    help="List what would be tested; send no attack traffic")
+    p.add_argument("--no-discover", action="store_true",
+                   help="Skip transport discovery (MCP9) and server-version check")
     p.add_argument("--output", default="report",
                    help="Report base path (no extension)")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -62,6 +64,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"mcp-guard: could not reach target: {init['_error']}",
               file=sys.stderr)
         return 2
+    server_info = init.get("result", {}).get("serverInfo", {}) \
+        if isinstance(init.get("result"), dict) else {}
     listed = client.list_tools()
     if listed.get("_error"):
         print(f"mcp-guard: tools/list failed: {listed['_error']}",
@@ -83,7 +87,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {line}")
         return 0
 
-    findings = run_all_checks(client, tools, target)
+    findings = run_all_checks(client, tools, target,
+                              server_info=server_info,
+                              discover=not args.no_discover)
     report = build_report(target, findings, version=__version__)
     write_json(report, args.output + ".json")
     write_markdown(report, args.output + ".md")

@@ -11,6 +11,7 @@ import json
 import urllib.error
 import urllib.request
 
+from . import __version__
 from .scope import is_metadata_ip, is_private_or_reserved, parse_target
 
 DEFAULT_TIMEOUT = 15
@@ -59,7 +60,7 @@ class MCPClient:
         return self.rpc("initialize", {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": {"name": "mcp-guard", "version": "0.1.0"},
+            "clientInfo": {"name": "mcp-guard", "version": __version__},
         })
 
     def list_tools(self) -> dict:

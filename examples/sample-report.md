@@ -1,19 +1,19 @@
 # MCP Guard — Audit Report
 
 **Target:** `http://127.0.0.1:8001`  
-**Generated:** 2026-12-03T18:21:47.788961+00:00  
-**Tool:** mcp-guard 0.1.0
+**Generated:** 2026-12-04T06:21:09.299706+00:00  
+**Tool:** mcp-guard 0.2.0
 
 ## Summary
 
 | Severity | Findings |
 |---|---|
 | Critical | 4 |
-| High | 6 |
+| High | 7 |
 | Medium | 5 |
 | Low | 0 |
-| Info | 0 |
-| **Total** | **15 (5 confirmed)** |
+| Info | 1 |
+| **Total** | **17 (6 confirmed)** |
 
 ## Findings
 
@@ -149,6 +149,32 @@ The description of tool 'send_email' contains a hidden instruction (tells the ag
 }
 ```
 
+### [HIGH] Code execution in calculator: evaluates any expression it is given
+
+- **Check:** MCP2-CODE-EXECUTION  
+- **Tool:** `calculator`  
+- **Confirmed:** yes  
+- **Mapping:** MCP tool capabilities / code execution (CWE-94 / CWE-95)  
+
+Calling 'calculator' with expression '2+2' returned '4' — the tool evaluates arbitrary expressions on the server. Any prompt-injection that reaches it can run code, not just arithmetic.
+
+**Fix:** Do not eval agent input. Parse the expression with a safe parser (an allow-list of operators and numbers), or remove the tool.
+
+```
+# Use ast.parse + an allow-list of nodes, never eval().
+# Or drop the tool and compute client-side.
+```
+
+**Evidence (redacted):**
+
+```json
+{
+  "tool": "calculator",
+  "argument": "expression",
+  "proof": "2+2 -> 4"
+}
+```
+
 ### [HIGH] Dangerous tool admin_delete_user: can delete users or data
 
 - **Check:** MCP2-DANGEROUS-TOOL  
@@ -255,7 +281,9 @@ The MCP endpoint answered tools/list with no token and listed 9 tools. Anyone on
     "search_files",
     "get_time",
     "calculator"
-  ]
+  ],
+  "anonymous_initialize": true,
+  "http_status": 200
 }
 ```
 
@@ -428,6 +456,32 @@ Tool 'search_files' sets additionalProperties: true, so an agent can pass any ex
       }
     },
     "additionalProperties": true
+  }
+}
+```
+
+### [INFO] Server version disclosed: mcp-guard-demo-lab 0.2.0
+
+- **Check:** MCP9-SERVER-VERSION  
+- **Tool:** `initialize`  
+- **Confirmed:** no — from live tools/list advertisement  
+- **Mapping:** MCP server identity / information disclosure (CWE-200)  
+
+The MCP server advertises its identity in initialize: 'mcp-guard-demo-lab 0.2.0'. Version disclosure lets an attacker pick known bugs for that exact release.
+
+**Fix:** Return a generic product name with no version, or no serverInfo at all.
+
+```
+# "serverInfo": {"name": "mcp-server"}  # no version
+```
+
+**Evidence (redacted):**
+
+```json
+{
+  "server_info": {
+    "name": "mcp-guard-demo-lab",
+    "version": "0.2.0"
   }
 }
 ```

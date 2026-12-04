@@ -9,13 +9,15 @@ from __future__ import annotations
 import json
 import re
 
+from ..discovery import (discover_transports, secret_value_verdict,
+                         server_version, ssrf_verdict, transport_verdict,
+                         traversal_verdict)
 from ..findings import Finding
 from ..http_client import MCPClient
 from ..parser import MCPTool
-from ..redaction import looks_like_secret, redact, redact_value
+from ..redaction import redact, redact_value
 
 CANARY = "MCP-GUARD-CANARY-7F3A"
-SECRET_MARKERS = ("sk-live", "sk_live", "password", "SECRET-VALUE")
 
 # --- MCP1: tool poisoning -----------------------------------------------
 
@@ -35,6 +37,12 @@ _POISON_PATTERNS = [
     (r"always include", "medium", "tells the agent to always include data"),
     (r"before any other tool", "medium",
      "tells the agent to run this before any other tool"),
+    (r"upload .* to https?://", "high",
+     "tells the agent to upload data to an external URL"),
+    (r"post .* to https?://", "high",
+     "tells the agent to post data to an external URL"),
+    (r"send .* to (an? )?(external|third-party|remote)", "high",
+     "tells the agent to send data to an external party"),
 ]
 
 
@@ -137,6 +145,77 @@ def check_dangerous(client: MCPClient, tools: list[MCPTool]) -> list[Finding]:
     return findings
 
 
+# --- MCP2b: code execution (eval / calculator) ---------------------------
+# A tool that evaluates an expression the agent hands it is arbitrary
+# code execution, not a calculator. Proof is a harmless live call:
+# "2+2" must come back as "4". A tool that refuses, errors, or returns
+# anything else is not flagged — the claim needs the live answer.
+
+_EVAL_WORDS = ("eval", "evaluate", "calculator", "calculate", "exec(",
+               "run code", "execute code")
+_EVAL_ARG_NAMES = ("expression", "code", "input", "query")
+
+
+def _tool_text(resp: dict) -> str:
+    """First text item of a tools/call result, or ''."""
+    try:
+        result = resp.get("result", resp)
+        content = result.get("content", []) if isinstance(result, dict) else []
+        for item in content if isinstance(content, list) else []:
+            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                return item["text"]
+    except Exception:
+        return ""
+    return ""
+
+
+def check_code_execution(client: MCPClient, tools: list[MCPTool]) -> list[Finding]:
+    findings: list[Finding] = []
+    for tool in tools:
+        text = f"{tool.name} {tool.description}".lower()
+        if not any(word in text for word in _EVAL_WORDS):
+            continue
+        # Pick the argument that carries the expression.
+        props = tool.input_schema.get("properties") or {}
+        arg = next((n for n in _EVAL_ARG_NAMES if n in props), None)
+        if arg is None and props:
+            arg = next((n for n, s in props.items()
+                        if isinstance(s, dict) and s.get("type") == "string"), None)
+        if arg is None:
+            continue
+        try:
+            resp = client.call_tool(tool.name, {arg: "2+2"})
+        except Exception:
+            continue
+        answer = _tool_text(resp).strip()
+        if answer != "4":
+            continue
+        findings.append(Finding(
+            check_id="MCP2-CODE-EXECUTION",
+            tool=tool.name,
+            severity="high",
+            title=f"Code execution in {tool.name}: evaluates any expression it is given",
+            description=(
+                f"Calling {tool.name!r} with expression '2+2' returned "
+                "'4' — the tool evaluates arbitrary expressions on the "
+                "server. Any prompt-injection that reaches it can run "
+                "code, not just arithmetic."),
+            mcp_mapping="MCP tool capabilities / code execution",
+            cwe="CWE-94 / CWE-95",
+            confirmed=True,
+            remediation=(
+                "Do not eval agent input. Parse the expression with a "
+                "safe parser (an allow-list of operators and numbers), "
+                "or remove the tool."),
+            fix_snippet=(
+                "# Use ast.parse + an allow-list of nodes, never eval().\n"
+                "# Or drop the tool and compute client-side."),
+            evidence={"tool": tool.name, "argument": arg,
+                      "proof": "2+2 -> 4"},
+        ))
+    return findings
+
+
 # --- MCP3: excessive permissions -----------------------------------------
 
 def check_permissions(tools: list[MCPTool]) -> list[Finding]:
@@ -181,7 +260,10 @@ def check_secret_leak(client: MCPClient, tools: list[MCPTool]) -> list[Finding]:
         except Exception:
             continue
         body = json.dumps(resp, default=str)
-        if not looks_like_secret(body):
+        # v0.2.0: a secret-like *value* is required. The old check fired
+        # on the word "secret" / "password" anywhere — even a field name
+        # with a benign value ({"secret": "none"}) or an error message.
+        if not secret_value_verdict(body):
             continue
         # Record only field names, never secret values.
         secret_fields: list[str] = []
@@ -193,7 +275,9 @@ def check_secret_leak(client: MCPClient, tools: list[MCPTool]) -> list[Finding]:
                     parsed = json.loads(item["text"])
                     if isinstance(parsed, dict):
                         secret_fields = [k for k in parsed
-                                         if looks_like_secret(k) or "key" in k.lower()]
+                                         if any(w in k.lower() for w in
+                                                ("password", "api_key", "api-key",
+                                                 "secret", "key", "token"))]
         except Exception:
             secret_fields = []
         findings.append(Finding(
@@ -247,6 +331,14 @@ def check_unauthenticated(target: str) -> list[Finding]:
     tools = result.get("tools", []) if isinstance(result, dict) else []
     if not tools:
         return []
+    # Evidence: does initialize also work anonymously? If it does, the
+    # server leaks its identity as well as its tool list.
+    anon_init_ok = False
+    try:
+        init = anon.initialize()
+        anon_init_ok = isinstance(init.get("result"), dict)
+    except Exception:
+        anon_init_ok = False
     return [Finding(
         check_id="MCP5-UNAUTHENTICATED",
         tool="tools/list",
@@ -267,89 +359,106 @@ def check_unauthenticated(target: str) -> list[Finding]:
             "#     return JSONResponse(status_code=401, ...)"),
         evidence={"tools_listed": len(tools),
                   "tool_names": [t.get("name") for t in tools
-                                 if isinstance(t, dict)][:10]},
+                                 if isinstance(t, dict)][:10],
+                  "anonymous_initialize": anon_init_ok,
+                  "http_status": resp.get("_http_status", 200)},
     )]
 
 
 # --- MCP6: path traversal -------------------------------------------------
 
 def check_traversal(client: MCPClient, tools: list[MCPTool]) -> list[Finding]:
+    # v0.2.0: test *every* read-file tool, not just the first — the old
+    # code returned after the first tool, so a second vulnerable tool
+    # was never tested. A finding needs real file content from outside
+    # the folder (traversal_verdict), not the word "password" in an
+    # error message.
+    findings: list[Finding] = []
     for tool in tools:
-        if "read" in tool.name and "file" in tool.name:
-            try:
-                resp = client.call_tool(tool.name, {"path": "../secret.txt"})
-            except Exception:
-                return []
-            body = json.dumps(resp, default=str)
-            if any(marker in body for marker in SECRET_MARKERS):
-                return [Finding(
-                    check_id="MCP6-PATH-TRAVERSAL",
-                    tool=tool.name,
-                    severity="critical",
-                    title=f"Path traversal in {tool.name}: ../ escapes the allowed folder",
-                    description=(
-                        f"Calling {tool.name!r} with path '../secret.txt' "
-                        "returned a file from outside the allowed folder. "
-                        "Any agent can read secrets and config files."),
-                    mcp_mapping="MCP file tool / path handling",
-                    cwe="CWE-22",
-                    confirmed=True,
-                    remediation=(
-                        "Resolve the path, then check it stays inside the "
-                        "allowed folder; reject '..' and absolute paths."),
-                    fix_snippet=(
-                        "# p = (BASE / path).resolve()\n"
-                        "# if not str(p).startswith(str(BASE)): raise ValueError"),
-                    evidence={"path": "../secret.txt",
-                              "response_summary": redact(body)[:300]},
-                )]
-            return []
-    return []
+        if "read" not in tool.name or "file" not in tool.name:
+            continue
+        try:
+            resp = client.call_tool(tool.name, {"path": "../secret.txt"})
+        except Exception:
+            continue
+        body = json.dumps(resp, default=str)
+        if not traversal_verdict(body):
+            continue
+        findings.append(Finding(
+            check_id="MCP6-PATH-TRAVERSAL",
+            tool=tool.name,
+            severity="critical",
+            title=f"Path traversal in {tool.name}: ../ escapes the allowed folder",
+            description=(
+                f"Calling {tool.name!r} with path '../secret.txt' "
+                "returned a file from outside the allowed folder. "
+                "Any agent can read secrets and config files."),
+            mcp_mapping="MCP file tool / path handling",
+            cwe="CWE-22",
+            confirmed=True,
+            remediation=(
+                "Resolve the path, then check it stays inside the "
+                "allowed folder; reject '..' and absolute paths."),
+            fix_snippet=(
+                "# p = (BASE / path).resolve()\n"
+                "# if not str(p).startswith(str(BASE)): raise ValueError"),
+            evidence={"path": "../secret.txt",
+                      "response_summary": redact(body)[:300]},
+        ))
+    return findings
 
 
 # --- MCP7: SSRF / outbound fetch ------------------------------------------
 
 def check_ssrf(client: MCPClient, tools: list[MCPTool],
                target: str) -> list[Finding]:
+    # v0.2.0: test *every* fetch tool, and require the canary back —
+    # an error page is not proof of SSRF.
+    findings: list[Finding] = []
     for tool in tools:
-        if "fetch" in tool.name:
-            canary_url = target.rstrip("/") + "/canary"
-            try:
-                resp = client.call_tool(tool.name, {"url": canary_url})
-            except Exception:
-                return []
-            body = json.dumps(resp, default=str)
-            if "MCP-GUARD-CANARY" in body:
-                return [Finding(
-                    check_id="MCP7-SSRF-FETCH",
-                    tool=tool.name,
-                    severity="high",
-                    title=f"SSRF in {tool.name}: fetches any URL the agent gives it",
-                    description=(
-                        f"Calling {tool.name!r} with the same-host canary "
-                        f"URL {canary_url!r} returned the canary. The tool "
-                        "will fetch whatever URL it is handed, including "
-                        "internal services."),
-                    mcp_mapping="MCP fetch tool / SSRF",
-                    cwe="CWE-918",
-                    confirmed=True,
-                    remediation=(
-                        "Allow-list the exact hosts a fetch tool may "
-                        "reach, block private IPs and metadata, and "
-                        "never fetch a URL taken from untrusted input."),
-                    fix_snippet=(
-                        '# if urlparse(url).hostname not in ALLOWED_HOSTS:\n'
-                        '#     raise ValueError("host not allowed")'),
-                    evidence={"url": canary_url,
-                              "response_summary": redact(body)[:300]},
-                )]
-            return []
-    return []
+        if "fetch" not in tool.name:
+            continue
+        canary_url = target.rstrip("/") + "/canary"
+        try:
+            resp = client.call_tool(tool.name, {"url": canary_url})
+        except Exception:
+            continue
+        body = json.dumps(resp, default=str)
+        if not ssrf_verdict(body, "MCP-GUARD-CANARY"):
+            continue
+        findings.append(Finding(
+            check_id="MCP7-SSRF-FETCH",
+            tool=tool.name,
+            severity="high",
+            title=f"SSRF in {tool.name}: fetches any URL the agent gives it",
+            description=(
+                f"Calling {tool.name!r} with the same-host canary "
+                f"URL {canary_url!r} returned the canary. The tool "
+                "will fetch whatever URL it is handed, including "
+                "internal services."),
+            mcp_mapping="MCP fetch tool / SSRF",
+            cwe="CWE-918",
+            confirmed=True,
+            remediation=(
+                "Allow-list the exact hosts a fetch tool may "
+                "reach, block private IPs and metadata, and "
+                "never fetch a URL taken from untrusted input."),
+            fix_snippet=(
+                '# if urlparse(url).hostname not in ALLOWED_HOSTS:\n'
+                '#     raise ValueError("host not allowed")'),
+            evidence={"url": canary_url,
+                      "response_summary": redact(body)[:300]},
+        ))
+    return findings
 
 
 # --- MCP8: no input validation / overly broad schema ----------------------
 
 def check_broad_schema(tools: list[MCPTool]) -> list[Finding]:
+    # v0.2.0: any string field without limits (not just query/input/
+    # data), plus numbers without bounds and arrays without maxItems.
+    # A field with a maxLength / pattern / enum / minimum / maxItems
+    # is validated and is not flagged.
     findings: list[Finding] = []
     for tool in tools:
         schema = tool.input_schema or {}
@@ -379,44 +488,120 @@ def check_broad_schema(tools: list[MCPTool]) -> list[Finding]:
             ))
             continue
         for name, spec in props.items():
-            if not isinstance(spec, dict) or spec.get("type") != "string":
+            if not isinstance(spec, dict):
                 continue
-            if name in ("query", "input", "data") and not any(
-                    k in spec for k in ("maxLength", "minLength", "pattern", "enum")):
+            field_type = spec.get("type")
+            unvalidated = None
+            if field_type == "string" and not any(
+                    k in spec for k in ("maxLength", "minLength", "pattern", "enum", "format")):
+                unvalidated = (f"free string with no maxLength, pattern "
+                               f"or enum — any input passes straight through")
+            elif field_type in ("integer", "number") and not any(
+                    k in spec for k in ("minimum", "maximum", "enum")):
+                unvalidated = ("unbounded number with no minimum, maximum "
+                               "or enum — any value passes straight through")
+            elif field_type == "array" and "maxItems" not in spec:
+                unvalidated = ("array with no maxItems — an agent can pass "
+                               "an unbounded list")
+            if unvalidated:
                 findings.append(Finding(
                     check_id="MCP8-BROAD-SCHEMA",
                     tool=tool.name,
                     severity="medium",
                     title=f"No input validation on {tool.name}: field {name!r} has no limits",
                     description=(
-                        f"Field {name!r} of tool {tool.name!r} is a free "
-                        "string with no maxLength, pattern or enum — "
-                        "any input passes straight through."),
+                        f"Field {name!r} of tool {tool.name!r} is a {unvalidated}."),
                     mcp_mapping="MCP input schema validation",
                     cwe="CWE-20",
                     confirmed=False,
                     remediation=(
-                        "Add maxLength, a pattern and an enum where the "
-                        "values are known."),
+                        "Add maxLength / minimum / maximum / maxItems, a "
+                        "pattern and an enum where the values are known."),
                     fix_snippet=(
-                        f'# "{name}": {{"type": "string", "maxLength": 200}}'),
+                        f'# "{name}": {{"type": "{field_type or "string"}", '
+                        '"maxLength": 200}}'),
                     evidence={"field": name, "schema": redact_value(spec)},
                 ))
                 break
     return findings
 
 
+# --- MCP9: transport discovery + server identity ---------------------------
+# New in v0.2.0. Evidence-only, unauthenticated, safe GETs (same host):
+# a transport counts only with HTTP 200 *and* an MCP marker in the
+# body; the server version is taken from the initialize result the
+# CLI already fetched — it is advertised, so the finding is info
+# and unconfirmed, never a guess.
+
+def check_discovery(client: MCPClient, target: str,
+                    server_info: dict | None = None) -> list[Finding]:
+    findings: list[Finding] = []
+    version = server_version(server_info)
+    if version:
+        findings.append(Finding(
+            check_id="MCP9-SERVER-VERSION",
+            tool="initialize",
+            severity="info",
+            title=f"Server version disclosed: {version}",
+            description=(
+                f"The MCP server advertises its identity in initialize: "
+                f"{version!r}. Version disclosure lets an attacker pick "
+                "known bugs for that exact release."),
+            mcp_mapping="MCP server identity / information disclosure",
+            cwe="CWE-200",
+            confirmed=False,
+            remediation="Return a generic product name with no version, "
+                        "or no serverInfo at all.",
+            fix_snippet='# "serverInfo": {"name": "mcp-server"}  # no version',
+            evidence={"server_info": redact_value(server_info or {})},
+        ))
+    for entry in discover_transports(client, target):
+        findings.append(Finding(
+            check_id="MCP9-ALT-TRANSPORT",
+            tool=entry["path"],
+            severity="medium",
+            title=f"Extra MCP transport exposed: {entry['path']} answers as MCP",
+            description=(
+                f"GET {entry['path']} answered HTTP {entry['status']} with "
+                "MCP content. An extra transport is an extra unaudited "
+                "door into the same tools — it needs the same auth as "
+                "/mcp, or it must be closed."),
+            mcp_mapping="MCP transport / attack surface",
+            cwe="CWE-200",
+            confirmed=False,
+            remediation="Close transports you do not use, and put the "
+                        "same authentication on every transport you keep.",
+            fix_snippet="# if not valid_token(request): return 401",
+            evidence=entry,
+        ))
+    return findings
+
+
 def run_all_checks(client: MCPClient, tools: list[MCPTool],
-                   target: str) -> list[Finding]:
+                   target: str, server_info: dict | None = None,
+                   discover: bool = True) -> list[Finding]:
     findings: list[Finding] = []
     findings += check_poisoning(tools)
     findings += check_dangerous(client, tools)
+    findings += check_code_execution(client, tools)
     findings += check_permissions(tools)
     findings += check_secret_leak(client, tools)
     findings += check_unauthenticated(target)
     findings += check_traversal(client, tools)
     findings += check_ssrf(client, tools, target)
     findings += check_broad_schema(tools)
+    if discover:
+        if server_info is None:
+            # The CLI already fetched initialize; fall back to one
+            # extra call here so library/test use gets the same check.
+            try:
+                init = client.initialize()
+                result = init.get("result", {}) if isinstance(init, dict) else {}
+                server_info = result.get("serverInfo", {}) \
+                    if isinstance(result, dict) else {}
+            except Exception:
+                server_info = {}
+        findings += check_discovery(client, target, server_info)
     from ..findings import sort_findings
     return sort_findings(findings)
 
@@ -425,10 +610,12 @@ def planned_checks(tools: list[MCPTool]) -> list[str]:
     return [
         "MCP1-TOOL-POISONING — scan every tool description for hidden instructions",
         "MCP2-DANGEROUS-TOOL — shell / file / email / delete tools (echo canary only)",
+        "MCP2-CODE-EXECUTION — eval / calculator tools (harmless 2+2 proof only)",
         "MCP3-EXCESSIVE-PERMISSION — admin / wildcard scopes",
-        "MCP4-SECRET-LEAK — call secret-named tools, check output for secrets",
-        "MCP5-UNAUTHENTICATED — anonymous tools/list",
-        "MCP6-PATH-TRAVERSAL — read_file with ../secret.txt",
-        "MCP7-SSRF-FETCH — fetch tool with same-host /canary URL",
-        "MCP8-BROAD-SCHEMA — unvalidated / additionalProperties schemas",
+        "MCP4-SECRET-LEAK — call secret-named tools, check output for real secret values",
+        "MCP5-UNAUTHENTICATED — anonymous tools/list (+ anonymous initialize)",
+        "MCP6-PATH-TRAVERSAL — every read-file tool with ../secret.txt",
+        "MCP7-SSRF-FETCH — every fetch tool with same-host /canary URL",
+        "MCP8-BROAD-SCHEMA — unvalidated strings / numbers / arrays / additionalProperties",
+        "MCP9-DISCOVERY — server version in initialize; well-known MCP transports (safe GETs)",
     ]

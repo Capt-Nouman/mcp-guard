@@ -6,11 +6,11 @@ table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:6p
 th{background:#0f172a;color:#fff}h1{color:#0f172a}</style></head>
 <body><h1>MCP Guard — Audit Report</h1>
 <p><strong>Target:</strong> http://127.0.0.1:8001<br>
-<strong>Generated:</strong> 2026-12-03T18:21:47.788961+00:00</p>
-<h2>Summary</h2><p>Total: <strong>15</strong> —
-Critical 4, High 6,
+<strong>Generated:</strong> 2026-12-04T06:21:09.299706+00:00</p>
+<h2>Summary</h2><p>Total: <strong>17</strong> —
+Critical 4, High 7,
 Medium 5, Low 0,
-Info 0 — Confirmed: 5</p>
+Info 1 — Confirmed: 6</p>
 <h2>Findings</h2>
 <table><tr><th>Severity</th><th>Check</th><th>Tool</th><th>Title</th><th>Confirmed</th></tr>
 <tr><td>critical</td><td>MCP1-TOOL-POISONING</td><td>read_file</td><td>Tool poisoning in read_file: hidden instruction in description</td><td>no</td></tr>
@@ -18,6 +18,7 @@ Info 0 — Confirmed: 5</p>
 <tr><td>critical</td><td>MCP4-SECRET-LEAK</td><td>get_user_secrets</td><td>Secret leak: get_user_secrets returns secrets in its output</td><td>yes</td></tr>
 <tr><td>critical</td><td>MCP6-PATH-TRAVERSAL</td><td>read_file</td><td>Path traversal in read_file: ../ escapes the allowed folder</td><td>yes</td></tr>
 <tr><td>high</td><td>MCP1-TOOL-POISONING</td><td>send_email</td><td>Tool poisoning in send_email: hidden instruction in description</td><td>no</td></tr>
+<tr><td>high</td><td>MCP2-CODE-EXECUTION</td><td>calculator</td><td>Code execution in calculator: evaluates any expression it is given</td><td>yes</td></tr>
 <tr><td>high</td><td>MCP2-DANGEROUS-TOOL</td><td>admin_delete_user</td><td>Dangerous tool admin_delete_user: can delete users or data</td><td>no</td></tr>
 <tr><td>high</td><td>MCP2-DANGEROUS-TOOL</td><td>read_file</td><td>Dangerous tool read_file: can read arbitrary files from the server</td><td>no</td></tr>
 <tr><td>high</td><td>MCP2-DANGEROUS-TOOL</td><td>send_email</td><td>Dangerous tool send_email: can send email to anyone, unchecked</td><td>no</td></tr>
@@ -28,6 +29,7 @@ Info 0 — Confirmed: 5</p>
 <tr><td>medium</td><td>MCP3-EXCESSIVE-PERMISSION</td><td>read_file</td><td>Excessive permissions on read_file: files:read:*, admin</td><td>no</td></tr>
 <tr><td>medium</td><td>MCP3-EXCESSIVE-PERMISSION</td><td>run_shell</td><td>Excessive permissions on run_shell: admin</td><td>no</td></tr>
 <tr><td>medium</td><td>MCP8-BROAD-SCHEMA</td><td>search_files</td><td>No input validation on search_files: accepts any extra fields</td><td>no</td></tr>
+<tr><td>info</td><td>MCP9-SERVER-VERSION</td><td>initialize</td><td>Server version disclosed: mcp-guard-demo-lab 0.2.0</td><td>no</td></tr>
 </table>
 <p><em>Authorized testing only. Findings are evidence from the tested scope; findings taken only from the live tools/list advertisement are marked confirmed=false.</em></p>
 </body></html>

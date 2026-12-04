@@ -16,7 +16,7 @@
               ┌────────────────┼────────────────┐
               ▼                ▼                ▼
    parser.py (tools)   checks/all_checks   reporter.py
-   scope.py (gate)     MCP1–MCP8           JSON / MD / HTML
+   scope.py (gate)     MCP1–MCP9           JSON / MD / HTML
 ```
 
 ## Modules
@@ -27,7 +27,8 @@
 | `mcp_guard/scope.py` | Authorisation rules: `--authorized` + scope file, or `--i-own-this-lab`; refuses private IPs and `169.254.169.254` |
 | `mcp_guard/http_client.py` | JSON-RPC 2.0 over POST `/mcp`; second-line refusal of metadata/private targets |
 | `mcp_guard/parser.py` | Normalises `tools/list` into `MCPTool` objects (name, description, inputSchema, scopes) |
-| `mcp_guard/checks/all_checks.py` | MCP1–MCP8 — see below |
+| `mcp_guard/checks/all_checks.py` | MCP1–MCP9 — see below |
+| `mcp_guard/discovery.py` | Evidence verdicts (secret value, traversal, SSRF, transport) + transport discovery |
 | `mcp_guard/findings.py` | Finding model, severity ordering, summary counts |
 | `mcp_guard/redaction.py` | Secrets become `[REDACTED]` before any report is written |
 | `mcp_guard/reporter.py` | JSON / Markdown / HTML reports |
@@ -37,22 +38,26 @@
 
 | Check | How it works | What proves it |
 |---|---|---|
-| MCP1 Tool poisoning | Regex over tool descriptions for hidden instructions | Live tools/list text |
-| MCP2 Dangerous tool | Name/description keywords (shell, delete, email, file); shell tool proven with an `echo` canary | Echo canary in live output |
+| MCP1 Tool poisoning | Regex over tool descriptions for hidden instructions, incl. exfiltration destinations | Live tools/list text |
+| MCP2 Dangerous tool | Name/description keywords (shell, delete, email, file); shell tool proven with an `echo` canary; eval / calculator proven with a harmless `2+2 → 4` call | Echo canary / `2+2 → 4` in live output |
 | MCP3 Excessive permission | Scopes equal to `admin`, or ending in `:*` / `/*` | Live tools/list scopes |
-| MCP4 Secret leak | Calls a secret-named tool, scans output for password / `sk-` values | Live call, values redacted |
-| MCP5 Unauthenticated | Anonymous `tools/list` with no token | Live call, tools listed |
-| MCP6 Path traversal | Calls `read_file` with `../secret.txt` | Live call, secret marker returned |
-| MCP7 SSRF fetch | Calls `fetch_url` with same-host `/canary` URL | Live call, canary returned |
-| MCP8 Broad schema | `additionalProperties: true`, or a free string field with no limits | Live tools/list schema |
+| MCP4 Secret leak | Calls a secret-named tool, requires a real secret *value* (v0.2.0 — the word "secret" alone is not a finding) | Live call, values redacted |
+| MCP5 Unauthenticated | Anonymous `tools/list` with no token (+ whether anonymous `initialize` works) | Live call, tools listed |
+| MCP6 Path traversal | Every read-file tool with `../secret.txt`; needs real file content, not an error message | Live call, secret marker returned |
+| MCP7 SSRF fetch | Every fetch tool with same-host `/canary` URL | Live call, canary returned |
+| MCP8 Broad schema | `additionalProperties: true`, or unvalidated strings / numbers / arrays | Live tools/list schema |
+| MCP9 Discovery | Server version in `initialize`; safe GETs to well-known MCP transports — a transport counts only with HTTP 200 *and* an MCP marker | Live initialize / GET response |
 
 ## `confirmed` — what it means
 
 A finding is `confirmed=True` only when a live call reproduced
-the behaviour (MCP2 shell echo, MCP4, MCP5, MCP6, MCP7). Findings
-taken only from the live `tools/list` advertisement are
-`confirmed=False` — the server really advertises them, but no
-exploit call was made for that finding.
+the behaviour (MCP2 shell echo and `2+2 → 4`, MCP4, MCP5, MCP6,
+MCP7). Findings taken only from the live `tools/list`
+advertisement are `confirmed=False` — the server really
+advertises them, but no exploit call was made for that finding.
+v0.2.0 rule: a claim with no evidence is not reported at all —
+a 404, an error page, or a field name with a benign value
+produces no finding.
 
 ## The lab
 
